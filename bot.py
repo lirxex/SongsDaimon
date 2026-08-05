@@ -10,12 +10,13 @@ from datetime import datetime
 import pytz
 import logging
 import re
+import asyncio
+import threading
 
 # ======== التوكن ========
 TOKEN = "8274982891:AAGNANb_DutGSbndcQxAcD_hRpinUBJrI04"
 
 # ======== إعدادات ========
-bot = Bot(token=TOKEN)
 BAGHDAD_TZ = pytz.timezone('Asia/Baghdad')
 CHANNELS_FILE = "channels.json"
 PUBLISHED_FILE = "published.json"
@@ -86,7 +87,7 @@ DAILY_GENRES = {
 
 # ======== تحميل الأغنية ========
 def download_song(search_query):
-    """تحميل الأغنية بصيغة MP3 مع الغلاف بحجم يوتيوب الأصلي"""
+    """تحميل الأغنية بصيغة MP3 مع الغلاف بحجم يوتيوب الأصلي ومراعاة حظر السيرفرات"""
     
     logger.info(f"🔍 جارٍ البحث: {search_query}")
     
@@ -102,53 +103,55 @@ def download_song(search_query):
         'default_search': 'ytsearch1',
         'quiet': True,
         'no_warnings': True,
+        'extractor_args': {
+            'youtube': {
+                'player_client': ['android', 'web']
+            }
+        }
     }
     
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(search_query, download=True)
+            if 'entries' in info and len(info['entries']) > 0:
+                info = info['entries'][0]
+                
             title = info.get('title', 'أغنية بدون عنوان')
             
             # تحديد اسم ملف الغلاف
-            thumb_ext = info.get('ext', 'jpg')
-            thumb_file = f"song.{thumb_ext}"
-            
-            # إذا لم يوجد غلاف، حاول البحث عن صورة بديلة
-            if not os.path.exists(thumb_file):
-                # بعض الفيديوهات تحفظ الغلاف بصيغة webp
-                if os.path.exists("song.webp"):
-                    thumb_file = "song.webp"
-                else:
-                    thumb_file = None
+            thumb_file = None
+            for ext in ['jpg', 'jpeg', 'png', 'webp']:
+                if os.path.exists(f"song.{ext}"):
+                    thumb_file = f"song.{ext}"
+                    break
             
             return title, 'song.mp3', thumb_file
     except Exception as e:
         logger.error(f"❌ خطأ في التحميل: {e}")
         return None, None, None
 
-# ======== إرسال الأغنية مع الغلاف ========
-def send_song(chat_id, title, audio_file, thumb_file, caption_extra=""):
-    """إرسال الأغنية مع الغلاف بحجم يوتيوب"""
+# ======== إرسال الأغنية مع الغلاف (Async) ========
+async def send_song(bot_instance, chat_id, title, audio_file, thumb_file, caption_extra=""):
+    """إرسال الأغنية مع الغلاف بشكل غير متزامن"""
     try:
         caption = f"🎵 {title}\n{caption_extra}"
         
         # إرسال الغلاف مع النص
         if thumb_file and os.path.exists(thumb_file):
             with open(thumb_file, 'rb') as img:
-                bot.send_photo(chat_id=chat_id, photo=img, caption=caption)
+                await bot_instance.send_photo(chat_id=chat_id, photo=img, caption=caption)
         else:
             # إذا لم يوجد غلاف، أرسل النص فقط
-            bot.send_message(chat_id=chat_id, text=caption)
+            await bot_instance.send_message(chat_id=chat_id, text=caption)
         
         # إرسال الملف الصوتي
         if audio_file and os.path.exists(audio_file):
             with open(audio_file, 'rb') as aud:
-                bot.send_audio(
+                await bot_instance.send_audio(
                     chat_id=chat_id,
                     audio=aud,
                     title=title,
-                    performer=" ",
-                    duration=None
+                    performer=" "
                 )
         
         # تنظيف الملفات
@@ -160,10 +163,14 @@ def send_song(chat_id, title, audio_file, thumb_file, caption_extra=""):
         return True
     except Exception as e:
         logger.error(f"❌ خطأ في الإرسال: {e}")
+        if audio_file and os.path.exists(audio_file):
+            os.remove(audio_file)
+        if thumb_file and os.path.exists(thumb_file):
+            os.remove(thumb_file)
         return False
 
 # ======== النشر للقنوات ========
-def publish_to_channels():
+async def publish_to_channels(bot_instance):
     channels = load_channels()
     if not channels:
         logger.info("📢 لا توجد قنوات مفعلة")
@@ -189,8 +196,8 @@ def publish_to_channels():
     
     # إرسال لكل قناة
     for channel_id in channels:
-        send_song(channel_id, title, audio, thumb, f"📅 {genre_name}\n#أغنية_اليوم")
-        time.sleep(1)  # تجنب الحظر
+        await send_song(bot_instance, channel_id, title, audio, thumb, f"📅 {genre_name}\n#أغنية_اليوم")
+        await asyncio.sleep(1)  # تجنب الحظر
 
 # ======== معالجة الرسائل الخاصة ========
 async def handle_private_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -219,7 +226,7 @@ async def handle_private_message(update: Update, context: ContextTypes.DEFAULT_T
         return
     
     # البحث عن الأغنية
-    await message.reply_text("🔍 جارٍ البحث عن الأغنية... يرجى الانتظار.")
+    status_msg = await message.reply_text("🔍 جارٍ البحث عن الأغنية... يرجى الانتظار.")
     
     logger.info(f"👤 {user.first_name} يطلب: {text}")
     
@@ -227,16 +234,18 @@ async def handle_private_message(update: Update, context: ContextTypes.DEFAULT_T
     title, audio, thumb = download_song(text)
     
     if not title:
-        await message.reply_text("❌ لم أجد الأغنية. حاول ببحث آخر أو تحقق من الإملاء.")
+        await status_msg.edit_text("❌ لم أجد الأغنية. حاول ببحث آخر أو تحقق من الإملاء.")
         return
     
+    await status_msg.edit_text("⚡ جارٍ إرسال الملف الصوتي...")
+    
     # إرسال الأغنية
-    success = send_song(user_id, title, audio, thumb, "🎧 طلبك وصل!")
+    success = await send_song(context.bot, user_id, title, audio, thumb, "🎧 طلبك وصل!")
     
     if success:
-        await message.reply_text("✅ تم إرسال الأغنية!")
+        await status_msg.delete()
     else:
-        await message.reply_text("❌ حدث خطأ أثناء الإرسال. حاول مرة أخرى.")
+        await status_msg.edit_text("❌ حدث خطأ أثناء الإرسال. حاول مرة أخرى.")
 
 # ======== أوامر البوت ========
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -266,7 +275,7 @@ async def handle_channel_message(update: Update, context: ContextTypes.DEFAULT_T
             
             # التحقق من صلاحيات البوت
             try:
-                member = await bot.get_chat_member(chat_id=channel_id, user_id=bot.id)
+                member = await context.bot.get_chat_member(chat_id=channel_id, user_id=context.bot.id)
                 if member.status in ["administrator", "creator"]:
                     if channel_id not in channels:
                         channels.append(channel_id)
@@ -275,7 +284,7 @@ async def handle_channel_message(update: Update, context: ContextTypes.DEFAULT_T
                         
                         # إرسال رسالة تأكيد
                         try:
-                            await bot.send_message(
+                            await context.bot.send_message(
                                 chat_id=channel_id,
                                 text="🎵 تم تفعيل البوت في قناتك!\n"
                                      "سأرسل أغنية كل يوم الساعة 12 ظهراً بتوقيت بغداد.\n\n"
@@ -296,38 +305,44 @@ async def handle_channel_message(update: Update, context: ContextTypes.DEFAULT_T
     except Exception as e:
         logger.error(f"❌ خطأ: {e}")
 
-# ======== تشغيل البوت ========
-def run_schedule():
+# ======== تشغيل الجدولة ========
+def run_schedule(loop, bot_instance):
+    def job():
+        asyncio.run_coroutine_threadsafe(publish_to_channels(bot_instance), loop)
+
+    schedule.every().day.at("12:00").do(job)
+    
     while True:
         schedule.run_pending()
         time.sleep(60)
 
-# جدولة النشر اليومي
-schedule.every().day.at("12:00").do(publish_to_channels)
-
 # ======== بدء التطبيق ========
-app = ApplicationBuilder().token(TOKEN).build()
+def main():
+    app = ApplicationBuilder().token(TOKEN).build()
 
-# أوامر البوت
-app.add_handler(CommandHandler("start", start_command))
-app.add_handler(CommandHandler("help", help_command))
+    # أوامر البوت
+    app.add_handler(CommandHandler("start", start_command))
+    app.add_handler(CommandHandler("help", help_command))
 
-# معالجة الرسائل الخاصة
-app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE, handle_private_message))
+    # معالجة الرسائل الخاصة
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE, handle_private_message))
 
-# مراقبة القنوات
-app.add_handler(MessageHandler(filters.ALL & filters.ChatType.CHANNEL, handle_channel_message))
+    # مراقبة القنوات
+    app.add_handler(MessageHandler(filters.ALL & filters.ChatType.CHANNEL, handle_channel_message))
 
-# ======== تشغيل الجدولة في خلفية ========
-import threading
-threading.Thread(target=run_schedule, daemon=True).start()
+    # تشغيل الجدولة في خلفية
+    loop = asyncio.get_event_loop()
+    threading.Thread(target=run_schedule, args=(loop, app.bot), daemon=True).start()
 
-# ======== بدء البوت ========
-logger.info("=" * 50)
-logger.info("🚀 البوت شغال...")
-logger.info("⏰ سينشر كل يوم الساعة 12 ظهراً بتوقيت بغداد")
-logger.info("📢 أي قناة تضيف البوت مشرفاً، سيبدأ بالعمل تلقائياً")
-logger.info("💬 أي شخص يتحدث مع البوت في الخاص، سيحصل على الأغنية بصيغة MP3 مع الغلاف")
-logger.info("=" * 50)
+    logger.info("=" * 50)
+    logger.info("🚀 البوت شغال...")
+    logger.info("⏰ سينشر كل يوم الساعة 12 ظهراً بتوقيت بغداد")
+    logger.info("📢 أي قناة تضيف البوت مشرفاً، سيبدأ بالعمل تلقائياً")
+    logger.info("💬 أي شخص يتحدث مع البوت في الخاص، سيحصل على الأغنية بصيغة MP3 مع الغلاف")
+    logger.info("=" * 50)
 
-app.run_polling()
+    app.run_polling()
+
+if __name__ == '__main__':
+    main()
+
