@@ -309,31 +309,50 @@
     }
     loopSky();
 
-    // ====== Audio ======
+    // ====== Audio (تشغيل عند أي دوسة على الشاشة) ======
     const audio = document.getElementById("audio");
     const playBtn = document.getElementById("playBtn");
     const disc = document.getElementById("disc");
     const muteBtn = document.getElementById("muteBtn");
-    let autoplayDone = false;
+    let userPaused = false;
 
-    async function startSongAuto() {
-      if (autoplayDone) return;
-      try {
-        await audio.play();
-        autoplayDone = true;
+    function syncAudioUI(playing) {
+      if (playing) {
         playBtn.textContent = "إيقاف";
         disc.classList.add("spin");
-      } catch {
-        playBtn.textContent = "اضغطي للتشغيل";
+      } else {
+        playBtn.textContent = "تشغيل";
+        disc.classList.remove("spin");
       }
     }
 
-    // محاولة تشغيل تلقائي عند أول لمسة في أي مكان (مثلاً أثناء كتابة الرمز)
-    window.addEventListener("pointerdown", () => {
-      if (!autoplayDone && audio.paused) {
-        startSongAuto();
+    async function unlockAndPlay() {
+      if (userPaused) return;
+      try {
+        audio.muted = false;
+        muteBtn.textContent = "🔊";
+        if (audio.readyState === 0) audio.load();
+        await audio.play();
+        syncAudioUI(true);
+      } catch {
+        audio.addEventListener("canplay", async () => {
+          if (userPaused) return;
+          try {
+            await audio.play();
+            syncAudioUI(true);
+          } catch {}
+        }, { once: true });
       }
-    }, { once: true });
+    }
+
+    ["touchstart", "pointerdown", "click"].forEach(evt => {
+      document.addEventListener(evt, (e) => {
+        if (e.target === playBtn || e.target === muteBtn) return;
+        if (audio.paused && !userPaused) {
+          unlockAndPlay();
+        }
+      }, { passive: true });
+    });
 
     // ====== PIN ======
     let pin = "";
@@ -380,7 +399,7 @@
         document.getElementById("content").classList.remove("hidden");
         burst();
         setTimeout(() => burst(canvas.width * 0.3, canvas.height * 0.35), 400);
-        startSongAuto();
+        unlockAndPlay();
       } else {
         pinMsg.textContent = "الرمز غير صحيح";
         pin = "";
@@ -438,29 +457,23 @@
       starsWrap.appendChild(btn);
     });
 
-    playBtn.onclick = async () => {
+    playBtn.onclick = async (e) => {
+      e.stopPropagation();
       if (audio.paused) {
-        try {
-          await audio.play();
-          autoplayDone = true;
-          playBtn.textContent = "إيقاف";
-          disc.classList.add("spin");
-        } catch {
-          playBtn.textContent = "تأكد من song.mp3";
-        }
+        userPaused = false;
+        await unlockAndPlay();
       } else {
+        userPaused = true;
         audio.pause();
-        playBtn.textContent = "تشغيل";
-        disc.classList.remove("spin");
+        syncAudioUI(false);
       }
     };
 
-    audio.addEventListener("ended", () => {
-      playBtn.textContent = "تشغيل";
-      disc.classList.remove("spin");
-    });
+    audio.addEventListener("play", () => syncAudioUI(true));
+    audio.addEventListener("pause", () => syncAudioUI(false));
 
-    muteBtn.onclick = () => {
+    muteBtn.onclick = (e) => {
+      e.stopPropagation();
       audio.muted = !audio.muted;
       muteBtn.textContent = audio.muted ? "🔇" : "🔊";
     };
