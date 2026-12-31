@@ -1,3 +1,0 @@
-[providers]
-pkgs = ["python311", "ffmpeg"]
-
