@@ -236,7 +236,7 @@
         <div class="disc" id="disc">♪</div>
         <p class="sub" id="songTitle"></p>
         <button class="btn" id="playBtn" type="button">تشغيل</button>
-        <audio id="audio" src="song.mp3" preload="metadata"></audio>
+        <audio id="audio" src="song.mp3" preload="auto" loop></audio>
       </section>
     </div>
   </main>
@@ -309,6 +309,33 @@
     }
     loopSky();
 
+    // ====== Audio ======
+    const audio = document.getElementById("audio");
+    const playBtn = document.getElementById("playBtn");
+    const disc = document.getElementById("disc");
+    const muteBtn = document.getElementById("muteBtn");
+    let autoplayDone = false;
+
+    async function startSongAuto() {
+      if (autoplayDone) return;
+      try {
+        await audio.play();
+        autoplayDone = true;
+        playBtn.textContent = "إيقاف";
+        disc.classList.add("spin");
+      } catch {
+        playBtn.textContent = "اضغطي للتشغيل";
+      }
+    }
+
+    // محاولة تشغيل تلقائي عند أول لمسة في أي مكان (مثلاً أثناء كتابة الرمز)
+    window.addEventListener("pointerdown", () => {
+      if (!autoplayDone && audio.paused) {
+        startSongAuto();
+      }
+    }, { once: true });
+
+    // ====== PIN ======
     let pin = "";
     const pinDots = document.getElementById("pinDots");
     const keypad = document.getElementById("keypad");
@@ -353,6 +380,7 @@
         document.getElementById("content").classList.remove("hidden");
         burst();
         setTimeout(() => burst(canvas.width * 0.3, canvas.height * 0.35), 400);
+        startSongAuto();
       } else {
         pinMsg.textContent = "الرمز غير صحيح";
         pin = "";
@@ -410,15 +438,11 @@
       starsWrap.appendChild(btn);
     });
 
-    const audio = document.getElementById("audio");
-    const playBtn = document.getElementById("playBtn");
-    const disc = document.getElementById("disc");
-    const muteBtn = document.getElementById("muteBtn");
-
     playBtn.onclick = async () => {
       if (audio.paused) {
         try {
           await audio.play();
+          autoplayDone = true;
           playBtn.textContent = "إيقاف";
           disc.classList.add("spin");
         } catch {
